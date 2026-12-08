@@ -23,7 +23,7 @@ export default function LoginPage() {
     if (error) {
       setError(
         error.message === 'Invalid login credentials'
-          ? 'Email o contraseña incorrectos.'
+          ? 'Email o contraseña incorrectos. Si no la recuerdas, usa «¿Olvidaste tu contraseña?».'
           : error.message
       )
       setLoading(false)
@@ -62,9 +62,14 @@ export default function LoginPage() {
         </div>
 
         <div>
-          <label htmlFor="password" className="block text-sm font-medium text-ink-soft mb-1.5">
-            Contraseña
-          </label>
+          <div className="flex items-baseline justify-between mb-1.5">
+            <label htmlFor="password" className="block text-sm font-medium text-ink-soft">
+              Contraseña
+            </label>
+            <Link href="/forgot-password" className="text-sm text-violet underline-offset-2 hover:underline font-medium">
+              ¿Olvidaste tu contraseña?
+            </Link>
+          </div>
           <input
             id="password"
             type="password"

@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import { getSession } from '@/lib/supabase/server'
-import { formatCurrency, categoryLabel, sumByCurrency, sanitizeAlerts } from '@/lib/utils'
+import { formatCurrency, categoryLabel, sumByCurrency, splitAlerts } from '@/lib/utils'
 import { StatusBadge } from '@/components/StatusBadge'
 import { AlertsPanel } from '@/components/AlertsPanel'
 import { DollarSign, FileText, Bell, Shield, ArrowRight, Upload, Layers, MessageCircle } from 'lucide-react'
@@ -26,11 +26,14 @@ export default async function DashboardPage() {
     { data: benefits },
   ] = await Promise.all([
     supabase.from('contracts').select('id, contract_display_name, status, provider_name, category, monthly_cost, monthly_cost_currency').eq('user_id', user.id).order('created_at', { ascending: false }),
-    supabase.from('alerts').select('*').eq('user_id', user.id).eq('status', 'open').order('created_at', { ascending: false }).limit(8),
+    supabase.from('alerts').select('*').eq('user_id', user.id).eq('status', 'open').order('created_at', { ascending: false }).limit(200),
     supabase.from('benefits').select('id').eq('user_id', user.id),
   ])
 
-  const alerts = sanitizeAlerts(alertsRaw).slice(0, 5)
+  // Solo cuentan las alertas reales (alzas, fechas límite, renovaciones);
+  // las condiciones del contrato no son alertas (GOTU-1).
+  const { actionable: actionableAlerts } = splitAlerts(alertsRaw)
+  const alerts = actionableAlerts.slice(0, 5)
   const activeContracts = contracts?.filter(c => c.status === 'ready' || c.status === 'needs_review') ?? []
   // Totales por moneda — no mezclar UF y CLP (obs. #16)
   const costByCurrency = sumByCurrency(activeContracts)
@@ -91,9 +94,9 @@ export default async function DashboardPage() {
           },
           {
             label: 'Alertas abiertas',
-            value: String(alerts?.length ?? 0),
+            value: String(actionableAlerts.length),
             icon: Bell,
-            color: alerts?.length ? 'amber' : 'gray',
+            color: actionableAlerts.length ? 'amber' : 'gray',
           },
           {
             label: 'Beneficios disponibles',

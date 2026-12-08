@@ -5,7 +5,7 @@ import { ProcessingStatus } from '@/components/ProcessingStatus'
 import { BenefitsList } from '@/components/BenefitsList'
 import { EvidencePopover } from '@/components/EvidencePopover'
 import { CollapsibleSection } from '@/components/CollapsibleSection'
-import { formatCurrency, formatDate, categoryLabel, sanitizeAlerts } from '@/lib/utils'
+import { formatCurrency, formatDate, categoryLabel, splitAlerts, UNCONFIRMED } from '@/lib/utils'
 import Link from 'next/link'
 import type { Tables } from '@/types/database'
 import {
@@ -40,6 +40,7 @@ export default async function ContractDetailPage({ params }: { params: Promise<{
 
   const isProcessing = PROCESSING_STATUSES.includes(contract.status)
   const isReady = contract.status === 'ready' || contract.status === 'needs_review'
+  const { actionable: actionableAlerts, notes } = splitAlerts(alerts)
 
   function getSnippet(fieldKey: string): EvidenceSnippet | null {
     return evidenceSnippets?.find(e => e.field_key === fieldKey) ?? null
@@ -82,12 +83,25 @@ export default async function ContractDetailPage({ params }: { params: Promise<{
         </div>
       )}
 
-      {/* Alerts */}
-      {(() => {
-        const visibleAlerts = sanitizeAlerts(alerts)
-        return visibleAlerts.length > 0 && (
+      {/* El procesamiento falló: mensaje claro y qué hacer (GOTU-3) */}
+      {contract.status === 'error' && (
+        <div className="mb-6 rounded-xl border border-red-100 bg-red-50 p-4 flex gap-3">
+          <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
+          <div>
+            <p className="text-sm font-medium text-ink">No pudimos leer tu contrato</p>
+            <p className="text-xs text-ink-muted mt-0.5">
+              {contract.error_message ?? 'Ocurrió un problema al analizar el archivo.'} Puedes intentarlo de nuevo con{' '}
+              <strong>Agregar documento</strong> o eliminar este contrato y volver a subirlo.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Alertas reales (alzas, fechas límite, renovaciones). Las condiciones
+          del contrato van en "Para tener en cuenta", en tono neutro (GOTU-1). */}
+      {actionableAlerts.length > 0 && (
         <div className="mb-6 space-y-2">
-          {visibleAlerts.map((alert: Alert) => (
+          {actionableAlerts.map((alert: Alert) => (
             <div key={alert.id} className={`flex items-start gap-3 rounded-xl border p-4 ${
               alert.severity === 'high' ? 'bg-red-50 border-red-100' :
               alert.severity === 'med' ? 'bg-amber-50 border-amber-100' : 'bg-lavender border-lavender-deep'
@@ -99,15 +113,17 @@ export default async function ContractDetailPage({ params }: { params: Promise<{
               <div>
                 <p className="text-sm font-medium text-ink">{alert.title}</p>
                 <p className="text-xs text-ink-muted mt-0.5">{alert.message}</p>
+                {alert.due_date && (
+                  <p className="text-xs text-ink-muted mt-1">Fecha: {formatDate(alert.due_date)}</p>
+                )}
               </div>
             </div>
           ))}
         </div>
-        )
-      })()}
+      )}
 
       {isReady && (
-        <ContractTabs contract={contract} benefits={benefits ?? []} getSnippet={getSnippet} />
+        <ContractTabs contract={contract} benefits={benefits ?? []} notes={notes} getSnippet={getSnippet} />
       )}
     </div>
   )
@@ -116,12 +132,19 @@ export default async function ContractDetailPage({ params }: { params: Promise<{
 function ContractTabs({
   contract,
   benefits,
+  notes,
   getSnippet,
 }: {
   contract: Contract
   benefits: Benefit[]
+  notes: Alert[]
   getSnippet: (key: string) => EvidenceSnippet | null
 }) {
+  // Solo se enlaza un portal si el documento trae una URL completa (GOTU-2)
+  const claimsUrl = contract.claims_url && /^https?:\/\/[^\s]+\.[^\s]+$/i.test(contract.claims_url.trim())
+    ? contract.claims_url.trim()
+    : null
+
   return (
     <div className="space-y-4">
       {/* Summary */}
@@ -137,7 +160,7 @@ function ContractTabs({
             { label: 'Costo mensual', value: formatCurrency(contract.monthly_cost, contract.monthly_cost_currency), icon: DollarSign, fieldKey: 'monthly_cost' },
             { label: 'Inicio de vigencia', value: formatDate(contract.effective_date), icon: Calendar, fieldKey: 'effective_date' },
             { label: 'Término / Renovación', value: formatDate(contract.renewal_date ?? contract.end_date), icon: RefreshCw, fieldKey: 'renewal_date' },
-            { label: 'Titular', value: contract.policyholder_name ?? '—', icon: User, fieldKey: 'policyholder_name' },
+            { label: 'Titular', value: contract.policyholder_name ?? UNCONFIRMED, icon: User, fieldKey: 'policyholder_name' },
           ].map(({ label, value, icon: Icon, fieldKey }) => {
             const snippet = getSnippet(fieldKey)
             return (
@@ -159,12 +182,12 @@ function ContractTabs({
         </div>
 
         {Array.isArray(contract.missing_fields) && contract.missing_fields.length > 0 && (
-          <div className="mt-4 rounded-lg bg-amber-50 border border-amber-100 p-3 flex gap-2">
-            <Info className="h-4 w-4 text-amber-500 flex-shrink-0 mt-0.5" />
+          <div className="mt-4 rounded-lg bg-surface border border-line p-3 flex gap-2">
+            <Info className="h-4 w-4 text-ink-faint flex-shrink-0 mt-0.5" />
             <div>
-              <p className="text-xs font-medium text-amber-800 mb-0.5">Datos no encontrados en el documento:</p>
-              <p className="text-xs text-amber-700">{(contract.missing_fields as string[]).join(', ')}</p>
-              <p className="text-xs text-amber-600 mt-1">Puedes completarlos manualmente con el botón <strong>Editar</strong>.</p>
+              <p className="text-xs font-medium text-ink-soft mb-0.5">Datos sin confirmar (no aparecen en el documento):</p>
+              <p className="text-xs text-ink-muted">{(contract.missing_fields as string[]).join(', ')}</p>
+              <p className="text-xs text-ink-muted mt-1">Si los conoces, puedes completarlos con el botón <strong>Editar</strong>.</p>
             </div>
           </div>
         )}
@@ -183,13 +206,30 @@ function ContractTabs({
         )}
       </CollapsibleSection>
 
+      {/* Condiciones informativas: tono neutro, cerradas al cargar (GOTU-1) */}
+      {notes.length > 0 && (
+        <CollapsibleSection title="Para tener en cuenta" badge={`${notes.length}`}>
+          <ul className="space-y-3">
+            {notes.map((note) => (
+              <li key={note.id} className="flex items-start gap-2.5">
+                <Info className="h-4 w-4 text-ink-faint flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-medium text-ink-soft">{note.title}</p>
+                  <p className="text-xs text-ink-muted mt-0.5">{note.message}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </CollapsibleSection>
+      )}
+
       {/* Key Points */}
       <CollapsibleSection title="Puntos Clave">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {/* Copago */}
           {(() => {
             const snippet = getSnippet('copay')
-            const value = contract.copay_summary ?? '—'
+            const value = contract.copay_summary ?? UNCONFIRMED
             return (
               <div className="rounded-lg border border-line p-3">
                 <p className="text-xs font-medium text-ink-muted mb-1.5">Copago</p>
@@ -205,7 +245,7 @@ function ContractTabs({
           {/* Deducible */}
           {(() => {
             const snippet = getSnippet('deductible')
-            const value = contract.deductible_summary ?? '—'
+            const value = contract.deductible_summary ?? UNCONFIRMED
             return (
               <div className="rounded-lg border border-line p-3">
                 <p className="text-xs font-medium text-ink-muted mb-1.5">Deducible</p>
@@ -221,12 +261,15 @@ function ContractTabs({
           {/* Reajuste */}
           {(() => {
             const snippet = getSnippet('price_adjustment')
-            let displayValue = 'Sin cláusula de reajuste detectada'
+            // null = el documento no lo dice → "Sin confirmar", no "no tiene" (GOTU-2)
+            let displayValue = contract.price_adjustment_clause === false
+              ? 'El documento no menciona reajuste'
+              : UNCONFIRMED
             let badgeEl = null
             if (contract.explicit_increase) {
-              displayValue = contract.explicit_increase_rate
-                ? `Alza de ${contract.explicit_increase_rate}% el ${formatDate(contract.explicit_increase_date)}`
-                : 'Alza detectada'
+              displayValue = contract.explicit_increase_rate != null
+                ? `Alza de ${contract.explicit_increase_rate}%${contract.explicit_increase_date ? ` el ${formatDate(contract.explicit_increase_date)}` : ''}`
+                : 'Alza informada (porcentaje sin confirmar)'
               badgeEl = (
                 <span className="inline-flex items-center gap-1 text-xs bg-red-100 text-red-700 rounded-full px-2 py-0.5">
                   <TrendingUp className="h-3 w-3" /> Alza detectada
@@ -258,7 +301,7 @@ function ContractTabs({
           {/* Cancelación */}
           {(() => {
             const snippet = getSnippet('cancellation')
-            const value = contract.cancellation_summary ?? '—'
+            const value = contract.cancellation_summary ?? UNCONFIRMED
             return (
               <div className="rounded-lg border border-line p-3">
                 <p className="text-xs font-medium text-ink-muted mb-1.5">Cancelación</p>
@@ -274,7 +317,7 @@ function ContractTabs({
           {/* Reembolso */}
           {(() => {
             const snippet = getSnippet('reimbursement')
-            const value = contract.reimbursement_summary ?? '—'
+            const value = contract.reimbursement_summary ?? UNCONFIRMED
             return (
               <div className="rounded-lg border border-line p-3">
                 <p className="text-xs font-medium text-ink-muted mb-1.5">Cómo reclamar</p>
@@ -290,7 +333,7 @@ function ContractTabs({
           {/* Privacidad */}
           {(() => {
             const snippet = getSnippet('privacy')
-            const value = contract.privacy_summary ?? '—'
+            const value = contract.privacy_summary ?? UNCONFIRMED
             return (
               <div className="rounded-lg border border-line p-3">
                 <p className="text-xs font-medium text-ink-muted mb-1.5">Privacidad</p>
@@ -327,7 +370,7 @@ function ContractTabs({
             </div>
           )}
 
-          {(contract.claims_phone || contract.claims_email || contract.claims_url) && (
+          {(contract.claims_phone || contract.claims_email || claimsUrl) && (
             <div>
               <p className="text-xs font-medium text-ink-muted mb-1">Canales de reclamo / siniestro</p>
               <div className="flex flex-wrap gap-3">
@@ -341,8 +384,8 @@ function ContractTabs({
                     <Mail className="h-3.5 w-3.5" /> {contract.claims_email}
                   </a>
                 )}
-                {contract.claims_url && (
-                  <a href={contract.claims_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-violet hover:underline">
+                {claimsUrl && (
+                  <a href={claimsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-violet hover:underline">
                     <Globe className="h-3.5 w-3.5" /> Portal web
                   </a>
                 )}

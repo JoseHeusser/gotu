@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { CheckCircle, Loader2, XCircle, AlertTriangle } from 'lucide-react'
+import { CheckCircle, Loader2, XCircle, AlertTriangle, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const STEPS = [
@@ -98,14 +98,16 @@ export function ProcessingStatus({ contractId, initialStatus }: ProcessingStatus
       {isError && (
         <div className="mt-4 rounded-lg bg-red-50 border border-red-100 p-3 flex gap-2">
           <AlertTriangle className="h-4 w-4 text-red-500 flex-shrink-0 mt-0.5" />
-          <p className="text-xs text-red-700">{errorMessage ?? 'Error durante el procesamiento. Contacta soporte.'}</p>
+          <p className="text-xs text-red-700">
+            {errorMessage ?? 'No pudimos leer tu contrato.'} Puedes intentarlo de nuevo con <strong>Agregar documento</strong> o eliminarlo y volver a subirlo.
+          </p>
         </div>
       )}
 
       {status === 'needs_review' && (
-        <div className="mt-4 rounded-lg bg-amber-50 border border-amber-100 p-3 flex gap-2">
-          <AlertTriangle className="h-4 w-4 text-amber-500 flex-shrink-0 mt-0.5" />
-          <p className="text-xs text-amber-700">Procesado con observaciones. Algunos campos requieren revisión manual.</p>
+        <div className="mt-4 rounded-lg bg-surface border border-line p-3 flex gap-2">
+          <Info className="h-4 w-4 text-ink-faint flex-shrink-0 mt-0.5" />
+          <p className="text-xs text-ink-muted">Tu contrato está listo. Algunos datos quedaron pendientes de confirmar; si los conoces, puedes completarlos con <strong>Editar</strong>.</p>
         </div>
       )}
     </div>

@@ -319,10 +319,10 @@ export default function ChatPage() {
               <button
                 onClick={sendMessage}
                 disabled={!input.trim() || loading}
-                aria-label="Enviar pregunta"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-indigo text-white hover:bg-violet disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-indigo px-4 text-sm font-semibold text-white hover:bg-violet disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
               >
                 <Send className="h-4 w-4" aria-hidden />
+                Enviar
               </button>
             </div>
             <p className="text-xs text-ink-muted mt-1.5 hidden sm:block">Enter para enviar, Shift+Enter para nueva línea</p>
