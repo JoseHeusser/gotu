@@ -35,14 +35,14 @@ export async function POST(
   try {
     formData = await request.formData()
   } catch {
-    return NextResponse.json({ error: 'Formato inválido' }, { status: 400 })
+    return NextResponse.json({ error: 'No pudimos recibir los archivos. Inténtalo de nuevo.' }, { status: 400 })
   }
 
   const files = formData.getAll('files') as File[]
-  if (!files.length) return NextResponse.json({ error: 'Al menos un archivo es requerido' }, { status: 400 })
+  if (!files.length) return NextResponse.json({ error: 'Selecciona al menos un archivo para subir.' }, { status: 400 })
   for (const file of files) {
-    if (!ALLOWED_MIMES.includes(file.type)) return NextResponse.json({ error: `Tipo no permitido: ${file.type}` }, { status: 400 })
-    if (file.size > MAX_SIZE) return NextResponse.json({ error: `El archivo "${file.name}" supera 50MB` }, { status: 400 })
+    if (!ALLOWED_MIMES.includes(file.type)) return NextResponse.json({ error: `"${file.name}" no es un tipo de archivo que podamos leer. Sube un PDF, JPG, PNG o WEBP.` }, { status: 400 })
+    if (file.size > MAX_SIZE) return NextResponse.json({ error: `"${file.name}" pesa más de 50 MB. Prueba con una versión más liviana.` }, { status: 400 })
   }
 
   // Continuar la numeración de archivos a partir de los existentes
@@ -63,7 +63,7 @@ export async function POST(
     const { error: uploadError } = await supabase.storage
       .from('contracts')
       .upload(storagePath, fileBuffer, { contentType: file.type, upsert: false })
-    if (uploadError) return NextResponse.json({ error: `Error al subir "${file.name}"` }, { status: 500 })
+    if (uploadError) return NextResponse.json({ error: `No pudimos subir "${file.name}". Inténtalo de nuevo en unos minutos.` }, { status: 500 })
 
     const { data: document, error: docError } = await supabase
       .from('contract_documents')
@@ -77,7 +77,7 @@ export async function POST(
       })
       .select('id')
       .single()
-    if (docError || !document) return NextResponse.json({ error: 'Error al registrar el documento' }, { status: 500 })
+    if (docError || !document) return NextResponse.json({ error: 'No pudimos guardar tu documento. Inténtalo de nuevo en unos minutos.' }, { status: 500 })
 
     storagePaths.push(storagePath)
     documentIds.push(document.id)

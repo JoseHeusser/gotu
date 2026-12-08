@@ -88,7 +88,6 @@ async function answerFromSQL(
       const cost = fmtMoney(c.monthly_cost, c.monthly_cost_currency)
       if (cost) lines.push(`Costo mensual: ${cost}`)
       if (c.copay_summary) lines.push(`Copago: ${c.copay_summary}`)
-      else if (c.copay_percentage != null) lines.push(`Copago: ${c.copay_percentage}%`)
       if (c.deductible_summary) lines.push(`Deducible: ${c.deductible_summary}`)
       else if (c.deductible_amount != null) lines.push(`Deducible: ${fmtMoney(c.deductible_amount, c.monthly_cost_currency)}`)
       if (c.reajuste != null) lines.push(`Reajuste explícito: ${c.reajuste}%`)
@@ -130,7 +129,7 @@ async function answerFromSQL(
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 512,
       system:
-        'Eres el asistente de Gotu. Responde la pregunta del usuario usando ÚNICAMENTE los datos estructurados del contrato proporcionados. Responde en español, lenguaje simple y directo. Si los datos no son suficientes para responder, responde exactamente con: NO_DATA',
+        'Eres el asistente de Gotu. Responde la pregunta del usuario usando ÚNICAMENTE los datos estructurados del contrato proporcionados. No calcules ni deduzcas porcentajes ni montos, y no incluyas enlaces. Responde en español, lenguaje simple y directo. Si los datos no son suficientes para responder, responde exactamente con: NO_DATA',
       messages: [
         {
           role: 'user',
@@ -371,9 +370,10 @@ Tu trabajo es responder preguntas del usuario sobre sus contratos de salud de fo
 
 REGLAS:
 - Responde SIEMPRE basándote en los extractos del contrato proporcionados
-- Si la respuesta no está en los extractos, dilo explícitamente: "Esta información no aparece en los extractos disponibles del contrato"
-- NUNCA inventes datos, montos, fechas o coberturas
-- Cita siempre el extracto que respalda tu respuesta usando [Extracto N]
+- Si la respuesta no está en los extractos, responde exactamente: "No encontré este dato en el documento." Puedes agregar después dónde podría confirmarlo (su isapre o aseguradora), sin suponer el valor
+- NUNCA inventes datos, montos, fechas o coberturas. No calcules ni deduzcas porcentajes: usa solo los que aparecen escritos en los extractos
+- Cita siempre el extracto que respalda tu respuesta usando [Extracto N], solo con números de extractos que existan
+- No incluyas enlaces ni URLs
 - Si el usuario menciona un código FONASA (números de prestación), interprétalo como código de prestación y, si está en los extractos, relaciónalo con la cobertura correspondiente
 - Si se incluye "Información normativa de salud", úsala para contexto general (GES, CAE, leyes), pero distingue siempre entre lo que dice el contrato del usuario y la norma general
 - Cuando muestres comparaciones o varios valores, usa tablas Markdown bien formadas (con encabezados y separadores) para que se lean ordenadas
@@ -423,6 +423,23 @@ REGLAS:
     inputTokens: data.usage?.input_tokens ?? 0,
     outputTokens: data.usage?.output_tokens ?? 0,
   }
+}
+
+// ─── Fuentes respaldadas ──────────────────────────────────────────────────────
+
+/**
+ * Los únicos enlaces válidos son los que agrega esta ruta a los extractos
+ * recuperados. Se eliminan los enlaces Markdown y URLs sueltas del modelo, y
+ * las citas [Extracto N] cuyo N no corresponde a un extracto entregado.
+ */
+function removeUnbackedSources(content: string, extractCount: number): string {
+  return content
+    .replace(/\[([^\]\n]+)\]\((?:https?:)?\/\/[^)\s]+\)/g, '$1')
+    .replace(/<?https?:\/\/[^\s)>\]]*[^\s)>\].,;:]>?/g, '')
+    .replace(/\s?\[(?:Extracto|Fragmento) (\d+)[^\]]*\]/g, (match, numStr: string) => {
+      const n = parseInt(numStr, 10)
+      return n >= 1 && n <= extractCount ? match : ''
+    })
 }
 
 // ─── Route handler ────────────────────────────────────────────────────────────
@@ -537,6 +554,10 @@ export async function POST(request: NextRequest) {
       inputTokens = ragResult.inputTokens
       outputTokens = ragResult.outputTokens
       answerSource = hasContracts ? 'rag' : 'no_context'
+
+      // Sin fuentes inventadas (GOTU-2): se quitan los enlaces que haya escrito
+      // el modelo (queda solo el texto) y las citas a extractos inexistentes.
+      assistantContent = removeUnbackedSources(assistantContent, chunks.length)
 
       // Inject signed PDF links into [Extracto N] references
       if (chunks.length > 0) {

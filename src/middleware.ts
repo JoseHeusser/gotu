@@ -11,6 +11,11 @@ export async function middleware(request: NextRequest) {
     pathname === '/' ||
     pathname.startsWith('/login') ||
     pathname.startsWith('/signup') ||
+    pathname.startsWith('/forgot-password') ||
+    // Intercambia el código del correo por la sesión: aún no hay usuario.
+    pathname.startsWith('/auth/') ||
+    // Llega con la sesión de recuperación; si expiró, la página lo explica.
+    pathname.startsWith('/reset-password') ||
     pathname.startsWith('/api/')
 
   if (isPublic) {

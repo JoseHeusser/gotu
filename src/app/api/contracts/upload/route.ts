@@ -17,7 +17,7 @@ export async function POST(request: NextRequest) {
   try {
     formData = await request.formData()
   } catch {
-    return NextResponse.json({ error: 'Formato inválido' }, { status: 400 })
+    return NextResponse.json({ error: 'No pudimos recibir los archivos. Inténtalo de nuevo.' }, { status: 400 })
   }
 
   const filesRaw = formData.getAll('files') as File[]
@@ -25,12 +25,16 @@ export async function POST(request: NextRequest) {
   const name = (formData.get('name') as string | null)?.trim()
   const category = (formData.get('category') as string | null) ?? 'isapre'
 
-  if (!files.length) return NextResponse.json({ error: 'Al menos un archivo es requerido' }, { status: 400 })
-  if (!name) return NextResponse.json({ error: 'Nombre requerido' }, { status: 400 })
+  if (!files.length) return NextResponse.json({ error: 'Selecciona al menos un archivo para subir.' }, { status: 400 })
+  if (!name) return NextResponse.json({ error: 'Ponle un nombre al contrato antes de subirlo.' }, { status: 400 })
 
   for (const file of files) {
-    if (!ALLOWED_MIMES.includes(file.type)) return NextResponse.json({ error: `Tipo no permitido: ${file.type}` }, { status: 400 })
-    if (file.size > MAX_SIZE) return NextResponse.json({ error: `El archivo "${file.name}" supera 50MB` }, { status: 400 })
+    if (!ALLOWED_MIMES.includes(file.type)) {
+      return NextResponse.json({ error: `"${file.name}" no es un tipo de archivo que podamos leer. Sube un PDF, JPG, PNG o WEBP.` }, { status: 400 })
+    }
+    if (file.size > MAX_SIZE) {
+      return NextResponse.json({ error: `"${file.name}" pesa más de 50 MB. Prueba con una versión más liviana.` }, { status: 400 })
+    }
   }
 
   // Create contract row
@@ -41,7 +45,7 @@ export async function POST(request: NextRequest) {
     .single()
 
   if (contractError || !contract) {
-    return NextResponse.json({ error: 'Error al crear el contrato' }, { status: 500 })
+    return NextResponse.json({ error: 'No pudimos guardar tu contrato. Espera unos minutos e inténtalo de nuevo.' }, { status: 500 })
   }
 
   // Upload all files to storage + create document records
@@ -60,7 +64,7 @@ export async function POST(request: NextRequest) {
 
     if (uploadError) {
       await supabase.from('contracts').delete().eq('id', contract.id)
-      return NextResponse.json({ error: `Error al subir "${file.name}"` }, { status: 500 })
+      return NextResponse.json({ error: `No pudimos subir "${file.name}". Inténtalo de nuevo en unos minutos.` }, { status: 500 })
     }
 
     const { data: document, error: docError } = await supabase
@@ -78,7 +82,7 @@ export async function POST(request: NextRequest) {
 
     if (docError || !document) {
       await supabase.from('contracts').delete().eq('id', contract.id)
-      return NextResponse.json({ error: 'Error al registrar el documento' }, { status: 500 })
+      return NextResponse.json({ error: 'No pudimos guardar tu documento. Inténtalo de nuevo en unos minutos.' }, { status: 500 })
     }
 
     storagePaths.push(storagePath)

@@ -80,7 +80,7 @@ export const ContractCore = z.object({
   late_payment_terms: str.describe('Qué pasa si se atrasa el pago'),
 
   copay_type: z.enum(['percentage', 'fixed', 'mixed', 'none']).nullable(),
-  copay_percentage: num.describe('Copago general en % que paga el afiliado (100 - % de bonificación), si es único'),
+  copay_percentage: num.describe('Copago general en % que paga el afiliado, SOLO si el documento escribe ese porcentaje literalmente. No lo calcules (p. ej. 100 - bonificación): si no está escrito, null'),
   copay_amount: num,
   copay_currency: currency,
   copay_summary: str.describe('Copago/bonificación explicado en 1-2 oraciones simples'),
@@ -136,11 +136,11 @@ export const ContractItems = z.object({
         includes_simple: str.describe('Qué incluye, en lenguaje simple'),
         copay: z.object({
           type: z.enum(['percentage', 'fixed', 'none', 'unknown']),
-          percentage: num.describe('% que paga el afiliado (100 - bonificación)'),
+          percentage: num.describe('% de copago que paga el afiliado, SOLO si está escrito literalmente en el documento. No lo calcules: si no está escrito, null'),
           amount: num,
           currency: currency,
         }),
-        coverage_percentage: num.describe('% de bonificación que paga la isapre/aseguradora'),
+        coverage_percentage: num.describe('% de bonificación que paga la isapre/aseguradora, tal como aparece en el documento; null si no aparece'),
         deductible: str,
         limits: str.describe('Topes por evento, anuales, en UF o veces arancel'),
         waiting_period_days: z.number().int().nullable(),
@@ -163,7 +163,10 @@ export const ContractItems = z.object({
         source: SourceRef.nullable(),
       }),
     )
-    .describe('Lo que el afiliado debería saber o hacer: alzas, fechas límite, carencias vigentes, exclusiones relevantes, documentos faltantes'),
+    .describe(
+      'Avisos para el afiliado. Tipos price_increase, deadline y renewal SOLO para algo que exige actuar (alza informada, fecha límite, renovación con fecha). ' +
+        'Carencias, exclusiones, topes, red de prestadores y observaciones sobre el documento son condiciones del contrato: usa waiting_period, exclusion, coverage_gap, missing_document u other, con severidad "low" y tono neutro. Máximo 6 en total.',
+    ),
 })
 
 export type ContractExtraction = z.infer<typeof ContractCore> & z.infer<typeof ContractItems>
@@ -179,12 +182,16 @@ Tu trabajo es leer los documentos del usuario y extraer datos estructurados para
 
 Reglas:
 - Usa SOLO lo que dice el documento. Si un dato no aparece, déjalo en null (o lista vacía). Nunca inventes montos, fechas ni porcentajes.
+- No deduzcas ni calcules porcentajes: un porcentaje solo va si está escrito tal cual en el documento.
+- No incluyas URLs, teléfonos ni correos que no estén escritos literalmente en el documento.
 - Montos: número sin separadores de miles ni símbolos. Indica la moneda (CLP, UF o USD).
-- En planes de isapre la cobertura se expresa como "bonificación" (% que paga la isapre). El copago es lo que paga el afiliado: copago % = 100 - bonificación %.
+- En planes de isapre la cobertura se expresa como "bonificación" (% que paga la isapre). Registra la bonificación tal como aparece; no la conviertas a copago.
 - Fechas en formato YYYY-MM-DD. Si solo hay mes y año, usa el día 01.
 - Cada cita (quote) debe ser texto copiado literalmente del documento indicado, con el número de página del marcador [Página N] bajo el que aparece.
 - Escribe resúmenes, mensajes y títulos en español de Chile, claros y sin jerga legal.
-- Alertas: prioriza lo que puede costarle dinero o una cobertura al afiliado. Severidad "high" para alzas de precio o fechas límite cercanas, "med" para carencias y exclusiones importantes, "low" para información útil.`
+- Alertas: una alerta es algo que el afiliado debe hacer o una fecha que no puede dejar pasar (alza informada, plazo, renovación). Severidad "high" para alzas o plazos cercanos, "med" para otras fechas relevantes.
+- Las condiciones normales del contrato (carencias, exclusiones, topes, red preferente, plan cerrado a ventas, que el documento sea una ficha referencial) NO son alertas: van con severidad "low", tono neutro e informativo, sin palabras alarmistas.
+- needs_review_reasons: solo problemas reales de lectura (texto ilegible, datos contradictorios, documento que no es un contrato de salud). Que falte un dato no es motivo.`
 
 /** Llama a Claude con el texto de todos los documentos del contrato. */
 export async function extractContract(params: {

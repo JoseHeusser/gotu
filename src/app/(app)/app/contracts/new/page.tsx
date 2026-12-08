@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useDropzone } from 'react-dropzone'
 import { Upload, FileText, X, Loader2, AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { uploadErrorMessage, UPLOAD_NETWORK_ERROR } from '@/lib/uploadErrors'
 
 const CATEGORIES = [
   { value: 'isapre', label: 'Isapre' },
@@ -50,9 +51,9 @@ export default function NewContractPage() {
     multiple: true,
     onDropRejected: (rejections) => {
       const err = rejections[0]?.errors[0]
-      if (err?.code === 'file-too-large') setError('Uno o más archivos superan el límite de 50MB.')
-      else if (err?.code === 'file-invalid-type') setError('Solo se aceptan PDF, JPG, PNG o WEBP.')
-      else setError('Archivo no válido.')
+      if (err?.code === 'file-too-large') setError('Uno o más archivos superan el límite de 50 MB. Prueba con una versión más liviana.')
+      else if (err?.code === 'file-invalid-type') setError('Ese tipo de archivo no se puede leer. Sube un PDF, JPG, PNG o WEBP.')
+      else setError('No pudimos agregar ese archivo. Revisa que sea PDF, JPG, PNG o WEBP de hasta 50 MB.')
     },
   })
 
@@ -68,17 +69,17 @@ export default function NewContractPage() {
       formData.append('category', category)
 
       const res = await fetch('/api/contracts/upload', { method: 'POST', body: formData })
-      const data = await res.json()
 
       if (!res.ok) {
-        setError(data.error ?? 'Error al subir los archivos.')
+        setError(await uploadErrorMessage(res))
         setUploading(false)
         return
       }
 
+      const data = await res.json()
       router.push(`/app/contracts/${data.contractId}`)
     } catch {
-      setError('Error de red. Intenta nuevamente.')
+      setError(UPLOAD_NETWORK_ERROR)
       setUploading(false)
     }
   }
