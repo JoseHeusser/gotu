@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useDropzone } from 'react-dropzone'
 import { Plus, X, Loader2, Upload, FileText } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { uploadErrorMessage, UPLOAD_NETWORK_ERROR } from '@/lib/uploadErrors'
 
 /**
  * Agrega documentos relacionados al mismo contrato sin crear uno nuevo
@@ -34,7 +35,7 @@ export function AddDocumentButton({ contractId }: { contractId: string }) {
     },
     maxSize: 50 * 1024 * 1024,
     multiple: true,
-    onDropRejected: () => setError('Archivo no válido (PDF, JPG, PNG o WEBP, máx. 50MB).'),
+    onDropRejected: () => setError('No pudimos agregar ese archivo. Revisa que sea PDF, JPG, PNG o WEBP de hasta 50 MB.'),
   })
 
   async function handleUpload() {
@@ -50,11 +51,10 @@ export function AddDocumentButton({ contractId }: { contractId: string }) {
         setFiles([])
         router.refresh()
       } else {
-        const data = await res.json().catch(() => ({}))
-        setError(data.error ?? 'Error al subir.')
+        setError(await uploadErrorMessage(res))
       }
     } catch {
-      setError('Error de red. Intenta nuevamente.')
+      setError(UPLOAD_NETWORK_ERROR)
     } finally {
       setUploading(false)
     }

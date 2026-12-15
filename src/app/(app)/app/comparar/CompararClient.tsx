@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useMemo, useEffect } from 'react'
-import { formatCurrency } from '@/lib/utils'
+import { formatCurrency, UNCONFIRMED } from '@/lib/utils'
 import { AlertTriangle, CheckCircle, MinusCircle, ChevronDown, ChevronUp, DollarSign } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Mascot } from '@/components/Mascot'
@@ -54,13 +54,17 @@ const CATEGORY_COLORS: Record<string, string> = {
   otro: 'bg-surface text-ink-soft border-line-strong',
 }
 
+/** Igual que en BenefitsList: bonificación tal como aparece, nunca un % deducido (GOTU-2). */
 function formatCopay(copay: Json): string {
-  if (!copay || typeof copay !== 'object' || Array.isArray(copay)) return '—'
+  if (!copay || typeof copay !== 'object' || Array.isArray(copay)) return UNCONFIRMED
   const c = copay as Record<string, Json>
+  if (typeof c.coverage_percentage === 'number') return `Bonificación ${c.coverage_percentage}%`
   if (c.type === 'none') return 'Sin copago'
-  if (c.type === 'percentage' && c.percentage) return `${c.percentage}%`
-  if (c.type === 'fixed' && c.amount) return `$${c.amount}`
-  return '—'
+  if (c.type === 'percentage' && typeof c.percentage === 'number') return `Copago ${c.percentage}%`
+  if (c.type === 'fixed' && typeof c.amount === 'number') {
+    return `Copago ${formatCurrency(c.amount, typeof c.currency === 'string' ? c.currency : null)}`
+  }
+  return UNCONFIRMED
 }
 
 export function CompararClient({ contracts, benefits }: CompararClientProps) {
@@ -296,11 +300,13 @@ export function CompararClient({ contracts, benefits }: CompararClientProps) {
               {selected.map(c => (
                 <div key={c.id} className="px-4 py-3 bg-surface border-r border-line last:border-r-0">
                   <p className="text-sm font-semibold text-ink truncate">{c.contract_display_name}</p>
-                  <p className="text-xs text-ink-muted truncate">{c.provider_name ?? '—'}</p>
+                  <p className="text-xs text-ink-muted truncate">{c.provider_name ?? UNCONFIRMED}</p>
                   <div className="flex items-center gap-1 mt-1">
                     <DollarSign className="h-3 w-3 text-ink-faint" />
                     <span className="text-xs font-medium text-ink-soft">
-                      {formatCurrency(c.monthly_cost, c.monthly_cost_currency)}/mes
+                      {c.monthly_cost != null
+                        ? `${formatCurrency(c.monthly_cost, c.monthly_cost_currency)}/mes`
+                        : `Costo ${UNCONFIRMED.toLowerCase()}`}
                     </span>
                   </div>
                 </div>
@@ -410,7 +416,7 @@ export function CompararClient({ contracts, benefits }: CompararClientProps) {
                                         )}
                                         {benefit.copay && (
                                           <p className="text-xs text-ink-muted mt-1">
-                                            Copago: <span className="font-medium">{formatCopay(benefit.copay)}</span>
+                                            <span className="font-medium">{formatCopay(benefit.copay)}</span>
                                           </p>
                                         )}
                                       </div>

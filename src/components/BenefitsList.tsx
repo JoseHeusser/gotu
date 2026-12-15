@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Shield, Clock, Info, AlertCircle, FileText } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { cn, formatCurrency, UNCONFIRMED } from '@/lib/utils'
 import type { Tables } from '@/types/database'
 import type { Json } from '@/types/database'
 
@@ -39,13 +39,20 @@ const CATEGORY_COLORS: Record<string, string> = {
   otro: 'bg-surface text-ink-soft border-line',
 }
 
-function formatCopay(copay: Json): string {
-  if (!copay || typeof copay !== 'object' || Array.isArray(copay)) return '—'
+/**
+ * Prioriza la bonificación (el % que el plan escribe) sobre el copago, que en
+ * extracciones antiguas se calculaba como 100 - bonificación (GOTU-2).
+ */
+function formatCopay(copay: Json): { label: string; value: string } {
+  if (!copay || typeof copay !== 'object' || Array.isArray(copay)) return { label: 'Copago', value: UNCONFIRMED }
   const c = copay as Record<string, Json>
-  if (c.type === 'none') return 'Sin copago'
-  if (c.type === 'percentage' && c.percentage) return `${c.percentage}%`
-  if (c.type === 'fixed' && c.amount) return `$${c.amount}`
-  return '—'
+  if (typeof c.coverage_percentage === 'number') return { label: 'Bonificación', value: `${c.coverage_percentage}%` }
+  if (c.type === 'none') return { label: 'Copago', value: 'Sin copago' }
+  if (c.type === 'percentage' && typeof c.percentage === 'number') return { label: 'Copago', value: `${c.percentage}%` }
+  if (c.type === 'fixed' && typeof c.amount === 'number') {
+    return { label: 'Copago', value: formatCurrency(c.amount, typeof c.currency === 'string' ? c.currency : null) }
+  }
+  return { label: 'Copago', value: UNCONFIRMED }
 }
 
 function formatWaiting(waiting: Json): string | null {
@@ -118,12 +125,15 @@ export function BenefitsList({ benefits, showContract = false }: BenefitsListPro
                 )}
 
                 <div className="flex flex-wrap gap-x-4 gap-y-1">
-                  {benefit.copay && (
-                    <div className="flex items-center gap-1.5 text-xs text-ink-muted">
-                      <Info className="h-3 w-3" />
-                      <span>Copago: <span className="font-medium text-ink-soft">{formatCopay(benefit.copay)}</span></span>
-                    </div>
-                  )}
+                  {(() => {
+                    const copay = formatCopay(benefit.copay)
+                    return (
+                      <div className="flex items-center gap-1.5 text-xs text-ink-muted">
+                        <Info className="h-3 w-3" />
+                        <span>{copay.label}: <span className="font-medium text-ink-soft">{copay.value}</span></span>
+                      </div>
+                    )
+                  })()}
                   {waitingText && (
                     <div className="flex items-center gap-1.5 text-xs text-amber-600">
                       <Clock className="h-3 w-3" />

@@ -1,5 +1,5 @@
 import { cn, statusLabel } from '@/lib/utils'
-import { Loader2, CheckCircle, AlertTriangle, XCircle, Clock } from 'lucide-react'
+import { Loader2, CheckCircle, Info, XCircle, Clock } from 'lucide-react'
 
 interface StatusBadgeProps {
   status: string
@@ -15,9 +15,10 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
       color: 'bg-green-50 text-green-700 border-green-200',
       icon: <CheckCircle className="h-3.5 w-3.5" />,
     },
+    // Neutro, no de advertencia: el contrato está listo, solo faltan datos (GOTU-3)
     needs_review: {
-      color: 'bg-amber-50 text-amber-700 border-amber-200',
-      icon: <AlertTriangle className="h-3.5 w-3.5" />,
+      color: 'bg-surface text-ink-soft border-line-strong',
+      icon: <Info className="h-3.5 w-3.5" />,
     },
     error: {
       color: 'bg-red-50 text-red-700 border-red-200',
