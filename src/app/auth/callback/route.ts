@@ -1,14 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { EmailOtpType } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
+  const tokenHash = searchParams.get('token_hash')
+  const type = searchParams.get('type') as EmailOtpType | null
   const nextParam = searchParams.get('next') ?? '/app'
   // Solo rutas internas: evita redirecciones abiertas ("//otro-sitio.com")
   const next = nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/app'
 
-  if (code) {
+  // Enlace del correo con token_hash (plantilla de recuperación): funciona aunque el
+  // correo se abra en otro dispositivo o navegador distinto al que pidió el enlace.
+  if (tokenHash && type) {
+    const supabase = await createClient()
+    const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash })
+    if (!error) {
+      return NextResponse.redirect(`${origin}${next}`)
+    }
+  } else if (code) {
     const supabase = await createClient()
     const { error } = await supabase.auth.exchangeCodeForSession(code)
     if (!error) {
