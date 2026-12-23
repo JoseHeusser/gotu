@@ -29,9 +29,12 @@ interface Contract {
 // Solo presentación: convierte las citas "[Extracto N]" / "[Norma N]" que escribe
 // el asistente en un chip con la ✦ dorada de la marca (vía `code` de Markdown).
 const CITATION_MARK = '✦'
+// Los mensajes antiguos traían la cita enlazada al PDF ("[Extracto 5](https://…)"):
+// ese enlace sacaba al usuario de Gotu sin llevarlo al pasaje (GOTU-6), así que
+// también se muestran como chip, sin enlace.
 function markCitations(markdown: string): string {
   return markdown.replace(
-    /\[((?:Extracto|Norma)s?\s[^\]\n`]{1,60})\](?!\()/g,
+    /\[((?:Extracto|Fragmento|Norma)s?\s[^\]\n`]{1,60})\](?:\([^)\s]*\))?/g,
     (_, label: string) => `\`${CITATION_MARK}${label}\``
   )
 }
@@ -242,7 +245,8 @@ export default function ChatPage() {
                         ol: ({ children }) => <ol className="list-decimal pl-4 mb-2 space-y-1 marker:text-violet marker:font-semibold">{children}</ol>,
                         li: ({ children }) => <li>{children}</li>,
                         strong: ({ children }) => <strong className="font-semibold text-indigo">{children}</strong>,
-                        a: ({ children, href }) => <a href={href} className="font-medium text-violet underline underline-offset-2">{children}</a>,
+                        // Enlaces externos en otra pestaña, para no perder la conversación
+                        a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-violet underline underline-offset-2">{children}</a>,
                         // Las citas textuales del contrato llevan la ✦ dorada de la marca
                         blockquote: ({ children }) => (
                           <blockquote className="relative my-2 rounded-xl border border-lavender-deep bg-white/70 py-2 pl-8 pr-3 text-ink-soft">
