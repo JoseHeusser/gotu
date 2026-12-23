@@ -170,32 +170,34 @@ export async function processContract(contractId: string): Promise<void> {
  * fallaron al procesar (p. ej. límite de Voyage) y el chat quedó sin contexto.
  * Devuelve la cantidad de fragmentos guardados.
  */
-export async function reindexContract(contractId: string): Promise<number> {
+export async function reindexContract(contractId: string, requestedBy: string): Promise<number> {
   const db = createAdminClient()
   const { data: contract } = await db
     .from('contracts')
     .select('id, user_id, status')
     .eq('id', contractId)
     .single()
-  // Si se está procesando, esa corrida ya genera los fragmentos
-  if (!contract || !['ready', 'needs_review'].includes(contract.status ?? '')) return 0
+  // Este cliente ignora RLS: solo el dueño puede pedir la reindexación.
+  // Si se está procesando, esa corrida ya genera los fragmentos.
+  if (!contract || contract.user_id !== requestedBy) return 0
+  if (!['ready', 'needs_review'].includes(contract.status ?? '')) return 0
 
-  // Un intento cada 10 minutos por contrato: el chat lo llama en cada mensaje
-  // mientras falten fragmentos, y no hay que duplicar corridas ni costo.
-  const since = new Date(Date.now() - 10 * 60_000).toISOString()
-  const { count } = await db
-    .from('events')
+  // Confirmar con el cliente admin que de verdad faltan fragmentos; ante un
+  // error o un conteo desconocido no se toca nada.
+  const { count: existing, error: countError } = await db
+    .from('document_chunks')
     .select('id', { count: 'exact', head: true })
     .eq('contract_id', contractId)
-    .eq('event_type', 'reindex_started')
-    .gte('created_at', since)
-  if (count) return 0
-  await db.from('events').insert({
-    user_id: contract.user_id,
-    contract_id: contractId,
-    event_type: 'reindex_started',
-    payload: {},
+  if (countError || existing !== 0) return 0
+
+  // Un intento cada 10 minutos por contrato: el chat lo llama en cada mensaje
+  // mientras falten fragmentos. El reclamo es atómico y el usuario no puede
+  // modificarlo (tabla sin acceso desde el cliente).
+  const { data: claimed, error: claimError } = await db.rpc('claim_contract_reindex', {
+    p_contract_id: contractId,
+    p_cooldown: '10 minutes',
   })
+  if (claimError || !claimed) return 0
 
   try {
     const { docs, texts } = await loadDocumentTexts(db, contractId, contract.user_id, { updateMetadata: false })

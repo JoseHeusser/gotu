@@ -532,6 +532,7 @@ export async function POST(request: NextRequest) {
       .from('contracts')
       .select('id, contract_display_name, status')
       .in('id', contractIds!)
+      .eq('user_id', user.id)
     selectedContractNames = (selectedContracts ?? []).map(c => c.contract_display_name).filter(Boolean)
 
     const processed = (selectedContracts ?? []).filter(c => c.status === 'ready' || c.status === 'needs_review')
@@ -546,7 +547,7 @@ export async function POST(request: NextRequest) {
     )
     unindexedIds = counts.filter(c => c.count === 0).map(c => c.id)
     // Se regeneran en segundo plano; mientras, se responde con la ficha (GOTU-5)
-    for (const id of unindexedIds) after(() => reindexContract(id))
+    for (const id of unindexedIds) after(() => reindexContract(id, user.id))
   }
 
   // Atajo FONASA: código exacto o búsqueda por nombre (no usa tokens de Claude)
