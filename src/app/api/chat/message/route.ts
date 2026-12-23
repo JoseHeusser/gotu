@@ -1,5 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { reindexContract } from '@/lib/processing/processContract'
+
+// La reindexación de un contrato sin fragmentos corre en after() y comparte
+// este límite de tiempo.
+export const maxDuration = 300
 
 const VOYAGE_API_URL = 'https://api.voyageai.com/v1/embeddings'
 const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages'
@@ -276,57 +281,6 @@ async function retrieveKnowledge(
   return Array.isArray(data) ? data : []
 }
 
-// ─── Signed URL generation ────────────────────────────────────────────────────
-
-async function getSignedUrls(
-  documentIds: string[],
-): Promise<Record<string, string>> {
-  if (documentIds.length === 0) return {}
-
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
-
-  // Fetch storage_path for each document_id
-  const ids = documentIds.join(',')
-  const res = await fetch(
-    `${supabaseUrl}/rest/v1/contract_documents?id=in.(${ids})&select=id,storage_path`,
-    {
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-      },
-    },
-  )
-  if (!res.ok) return {}
-  const docs: Array<{ id: string; storage_path: string }> = await res.json()
-
-  // Generate signed URLs (1 hour expiry)
-  const signedUrls: Record<string, string> = {}
-  await Promise.all(
-    docs.map(async (doc) => {
-      const signRes = await fetch(
-        `${supabaseUrl}/storage/v1/object/sign/contracts/${doc.storage_path}`,
-        {
-          method: 'POST',
-          headers: {
-            apikey: serviceKey,
-            Authorization: `Bearer ${serviceKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ expiresIn: 3600 }),
-        },
-      )
-      if (!signRes.ok) return
-      const signData = await signRes.json()
-      const signedUrl = signData.signedURL
-        ? `${supabaseUrl}/storage/v1${signData.signedURL}`
-        : signData.signedUrl ?? null
-      if (signedUrl) signedUrls[doc.id] = signedUrl
-    }),
-  )
-  return signedUrls
-}
-
 // ─── Claude RAG answer ────────────────────────────────────────────────────────
 
 async function askClaude(
@@ -336,6 +290,7 @@ async function askClaude(
   noContractsSelected: boolean,
   selectedContractNames: string[],
   knowledgeChunks: Array<{ title: string | null; content: string }> = [],
+  contractFacts = '',
 ): Promise<{ content: string; inputTokens: number; outputTokens: number }> {
   const apiKey = process.env.ANTHROPIC_API_KEY
   if (!apiKey) {
@@ -369,8 +324,9 @@ async function askClaude(
 Tu trabajo es responder preguntas del usuario sobre sus contratos de salud de forma clara y en lenguaje simple.
 
 REGLAS:
-- Responde SIEMPRE basándote en los extractos del contrato proporcionados
-- Si la respuesta no está en los extractos, responde exactamente: "No encontré este dato en el documento." Puedes agregar después dónde podría confirmarlo (su isapre o aseguradora), sin suponer el valor
+- Responde SIEMPRE basándote en los extractos del contrato proporcionados y, si se incluye, en la "Ficha del contrato" (datos ya leídos del mismo documento por Gotu)
+- Lo que tomes de la ficha no lleva cita [Extracto N]
+- Si la respuesta no está en los extractos ni en la ficha, responde exactamente: "No encontré este dato en el documento." Puedes agregar después dónde podría confirmarlo (su isapre o aseguradora), sin suponer el valor
 - NUNCA inventes datos, montos, fechas o coberturas. No calcules ni deduzcas porcentajes: usa solo los que aparecen escritos en los extractos
 - Cita siempre el extracto que respalda tu respuesta usando [Extracto N], solo con números de extractos que existan
 - No incluyas enlaces ni URLs
@@ -386,6 +342,7 @@ REGLAS:
     : ''
 
   const parts: string[] = []
+  if (contractFacts) parts.push(`Ficha del contrato:\n\n${contractFacts}`)
   if (context) parts.push(`Extractos relevantes del contrato:\n\n${context}`)
   if (knowledgeContext) parts.push(`Información normativa de salud en Chile (referencia general, no específica del contrato):\n\n${knowledgeContext}`)
   parts.push(`Pregunta: ${question}`)
@@ -428,18 +385,83 @@ REGLAS:
 // ─── Fuentes respaldadas ──────────────────────────────────────────────────────
 
 /**
- * Los únicos enlaces válidos son los que agrega esta ruta a los extractos
- * recuperados. Se eliminan los enlaces Markdown y URLs sueltas del modelo, y
- * las citas [Extracto N] cuyo N no corresponde a un extracto entregado.
+ * Se eliminan los enlaces Markdown y URLs sueltas del modelo, y las citas
+ * [Extracto N] cuyo N no corresponde a un extracto entregado. Las citas
+ * válidas se normalizan a "[Extracto N — pág. P]" para que el usuario pueda
+ * ubicar el pasaje en su documento sin salir de Gotu.
  */
-function removeUnbackedSources(content: string, extractCount: number): string {
+function removeUnbackedSources(content: string, extracts: Array<{ page_start: number | null }>): string {
   return content
     .replace(/\[([^\]\n]+)\]\((?:https?:)?\/\/[^)\s]+\)/g, '$1')
     .replace(/<?https?:\/\/[^\s)>\]]*[^\s)>\].,;:]>?/g, '')
     .replace(/\s?\[(?:Extracto|Fragmento) (\d+)[^\]]*\]/g, (match, numStr: string) => {
       const n = parseInt(numStr, 10)
-      return n >= 1 && n <= extractCount ? match : ''
+      if (n < 1 || n > extracts.length) return ''
+      const lead = match.startsWith(' ') ? ' ' : ''
+      const page = extracts[n - 1].page_start
+      return `${lead}[Extracto ${n}${page ? ` — pág. ${page}` : ''}]`
     })
+}
+
+// ─── Ficha del contrato (respaldo sin fragmentos) ─────────────────────────────
+
+type ServerSupabase = Awaited<ReturnType<typeof createClient>>
+
+/** Datos ya extraídos de los contratos seleccionados, respetando RLS. */
+async function loadContractFacts(supabase: ServerSupabase, contractIds: string[]): Promise<string> {
+  const [{ data: contracts }, { data: benefits }] = await Promise.all([
+    supabase
+      .from('contracts')
+      .select('id, contract_display_name, provider_name, policyholder_name, ai_summary_simple, key_points, copay_summary, deductible_summary, cancellation_summary, reimbursement_summary, exclusions, waiting_periods, claims_phone, claims_email')
+      .in('id', contractIds),
+    supabase
+      .from('benefits')
+      .select('contract_id, name, includes_simple, copay, limits, restrictions')
+      .in('contract_id', contractIds)
+      .order('sort_order', { ascending: true })
+      .limit(60),
+  ])
+  if (!contracts?.length) return ''
+
+  const text = (v: unknown): string => {
+    if (v == null) return ''
+    if (typeof v === 'string') return v.trim()
+    if (Array.isArray(v)) return v.map(text).filter(Boolean).join('; ')
+    if (typeof v === 'object') {
+      const o = v as Record<string, unknown>
+      if (typeof o.summary === 'string') return o.summary
+      return Object.values(o).map(text).filter(Boolean).join(', ')
+    }
+    return String(v)
+  }
+
+  return contracts
+    .map((c) => {
+      const lines = [`## ${c.contract_display_name ?? 'Contrato'}`]
+      const add = (label: string, v: unknown) => { const t = text(v); if (t) lines.push(`${label}: ${t}`) }
+      add('Isapre / aseguradora', c.provider_name)
+      add('Titular', c.policyholder_name)
+      add('Resumen', c.ai_summary_simple)
+      add('Puntos clave', c.key_points)
+      add('Copago', c.copay_summary)
+      add('Deducible', c.deductible_summary)
+      add('Exclusiones', c.exclusions)
+      add('Carencias', c.waiting_periods)
+      add('Reembolsos', c.reimbursement_summary)
+      add('Término del contrato', c.cancellation_summary)
+      add('Teléfono de contacto', c.claims_phone)
+      add('Email de contacto', c.claims_email)
+      const own = (benefits ?? []).filter((b) => b.contract_id === c.id)
+      if (own.length) {
+        lines.push('Coberturas:')
+        for (const b of own) {
+          const detail = [text(b.includes_simple), text(b.copay), text(b.limits), text(b.restrictions)].filter(Boolean).join(' | ')
+          lines.push(`- ${b.name}${detail ? `: ${detail}` : ''}`)
+        }
+      }
+      return lines.join('\n')
+    })
+    .join('\n\n')
 }
 
 // ─── Route handler ────────────────────────────────────────────────────────────
@@ -503,12 +525,28 @@ export async function POST(request: NextRequest) {
 
   // Nombres de los contratos seleccionados — para anclar el contexto del chat (obs. #21)
   let selectedContractNames: string[] = []
+  // Contratos sin fragmentos para el chat (los embeddings fallaron al procesar)
+  let unindexedIds: string[] = []
   if (hasContracts) {
     const { data: selectedContracts } = await supabase
       .from('contracts')
-      .select('contract_display_name')
+      .select('id, contract_display_name, status')
       .in('id', contractIds!)
     selectedContractNames = (selectedContracts ?? []).map(c => c.contract_display_name).filter(Boolean)
+
+    const processed = (selectedContracts ?? []).filter(c => c.status === 'ready' || c.status === 'needs_review')
+    const counts = await Promise.all(
+      processed.map(async (c) => {
+        const { count } = await supabase
+          .from('document_chunks')
+          .select('id', { count: 'exact', head: true })
+          .eq('contract_id', c.id)
+        return { id: c.id, count: count ?? 0 }
+      }),
+    )
+    unindexedIds = counts.filter(c => c.count === 0).map(c => c.id)
+    // Se regeneran en segundo plano; mientras, se responde con la ficha (GOTU-5)
+    for (const id of unindexedIds) after(() => reindexContract(id))
   }
 
   // Atajo FONASA: código exacto o búsqueda por nombre (no usa tokens de Claude)
@@ -541,15 +579,21 @@ export async function POST(request: NextRequest) {
       knowledgeChunks = await retrieveKnowledge(embedding, userAccessToken)
     }
 
-    // Si hay contrato seleccionado pero no hay nada de contexto (contrato aún
-    // procesándose) y tampoco conocimiento normativo, evita gastar tokens.
-    if (hasContracts && chunks.length === 0 && knowledgeChunks.length === 0) {
-      assistantContent = 'El contrato seleccionado aún no tiene extractos indexados. Es posible que el procesamiento todavía esté en curso. Intenta nuevamente en unos minutos o verifica que el contrato esté en estado **listo** desde la sección Contratos.'
+    // Ficha ya extraída del contrato: respaldo cuando faltan fragmentos del
+    // documento (p. ej. si los embeddings fallaron al procesarlo).
+    const contractFacts = hasContracts && chunks.length < 3 ? await loadContractFacts(supabase, contractIds!) : ''
+
+    // Contrato seleccionado sin ningún contexto (aún procesándose) y sin
+    // conocimiento normativo: evita gastar tokens.
+    if (hasContracts && chunks.length === 0 && !contractFacts && knowledgeChunks.length === 0) {
+      assistantContent = unindexedIds.length
+        ? 'Estoy preparando el documento de este contrato para poder responder sobre él. Vuelve a preguntarme en unos minutos.'
+        : 'El contrato seleccionado todavía se está procesando. Intenta nuevamente en unos minutos.'
       answerSource = 'no_context'
     }
 
     if (!assistantContent) {
-      const ragResult = await askClaude(message, chunks, recentHistory, !hasContracts, selectedContractNames, knowledgeChunks)
+      const ragResult = await askClaude(message, chunks, recentHistory, !hasContracts, selectedContractNames, knowledgeChunks, contractFacts)
       assistantContent = ragResult.content
       inputTokens = ragResult.inputTokens
       outputTokens = ragResult.outputTokens
@@ -557,32 +601,9 @@ export async function POST(request: NextRequest) {
 
       // Sin fuentes inventadas (GOTU-2): se quitan los enlaces que haya escrito
       // el modelo (queda solo el texto) y las citas a extractos inexistentes.
-      assistantContent = removeUnbackedSources(assistantContent, chunks.length)
-
-      // Inject signed PDF links into [Extracto N] references
-      if (chunks.length > 0) {
-        const uniqueDocIds = [...new Set(chunks.map((c) => c.document_id).filter(Boolean) as string[])]
-        const signedUrls = await getSignedUrls(uniqueDocIds)
-        assistantContent = assistantContent.replace(
-          /\[Extracto (\d+)([^\]]*)\]/g,
-          (match, numStr, rest) => {
-            const idx = parseInt(numStr, 10) - 1
-            const docId = chunks[idx]?.document_id
-            const url = docId ? signedUrls[docId] : null
-            return url ? `[Extracto ${numStr}${rest}](${url})` : match
-          },
-        )
-        // Compatibilidad: si el modelo aún usó "Fragmento", también enlazar
-        assistantContent = assistantContent.replace(
-          /\[Fragmento (\d+)([^\]]*)\]/g,
-          (match, numStr, rest) => {
-            const idx = parseInt(numStr, 10) - 1
-            const docId = chunks[idx]?.document_id
-            const url = docId ? signedUrls[docId] : null
-            return url ? `[Fragmento ${numStr}${rest}](${url})` : match
-          },
-        )
-      }
+      // Las citas [Extracto N] quedan como referencia sin enlace (GOTU-6): el
+      // PDF abría fuera de Gotu, sin volver y sin llegar al punto citado.
+      assistantContent = removeUnbackedSources(assistantContent, chunks)
     }
   }
 

@@ -9,9 +9,13 @@ const CHUNK_CHARS = 1800
 const CHUNK_OVERLAP = 200
 
 // Límites por request de Voyage: 128 textos y 120K tokens. Se usa un margen
-// menor por si la cuenta está en el tier gratuito (10K TPM).
+// mucho menor para que cada lote quepa en el tier gratuito (10K TPM, 3 RPM):
+// en español ~3,5 caracteres por token, y las tablas numéricas rinden menos, así que 12K caracteres deja margen.
 const BATCH_MAX_ITEMS = 64
-const BATCH_MAX_CHARS = 30_000
+const BATCH_MAX_CHARS = 12_000
+// Ante un 429 sin Retry-After se espera a que se renueve la ventana del minuto
+const RATE_LIMIT_WAIT_MS = 61_000
+const MAX_RETRIES = 8
 
 export type Chunk = {
   documentIndex: number
@@ -78,9 +82,10 @@ async function embedBatch(apiKey: string, input: string[], attempt = 0): Promise
     body: JSON.stringify({ model: VOYAGE_MODEL, input, input_type: 'document' }),
   })
 
-  if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+  if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
     const retryAfter = Number(res.headers.get('retry-after'))
-    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 20_000
+    const fallback = res.status === 429 ? RATE_LIMIT_WAIT_MS : 5_000 * (attempt + 1)
+    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : fallback
     await new Promise((r) => setTimeout(r, waitMs))
     return embedBatch(apiKey, input, attempt + 1)
   }
