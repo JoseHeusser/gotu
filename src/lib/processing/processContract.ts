@@ -2,7 +2,7 @@ import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import type { Json, TablesInsert } from '@/types/database'
 import { extractDocumentText, ProcessingError, type DocumentText } from './extractText'
-import { chunkPages, embedDocuments } from './embeddings'
+import { chunkPages, embedDocuments, type Chunk } from './embeddings'
 import { extractContract, type ContractExtraction } from './extractContract'
 
 /**
@@ -62,41 +62,8 @@ export async function processContract(contractId: string): Promise<void> {
   try {
     await setStatus('ocr_processing')
 
-    const { data: docs } = await db
-      .from('contract_documents')
-      .select('id, user_id, storage_path, file_mime, metadata, created_at')
-      .eq('contract_id', contractId)
-      .order('created_at', { ascending: true })
-    if (!docs?.length) {
-      throw new ProcessingError('no_documents', 'El contrato no tiene documentos para procesar.')
-    }
-
-    // Este cliente ignora RLS: no confiar en storage_path. Solo se descargan
-    // archivos dentro de la carpeta del dueño del contrato.
-    const allowedPrefix = `${userId}/${contractId}/`
-    for (const doc of docs) {
-      if (
-        doc.user_id !== userId ||
-        !doc.storage_path.startsWith(allowedPrefix) ||
-        doc.storage_path.includes('..')
-      ) {
-        throw new ProcessingError('invalid_document', 'Uno de los documentos del contrato no es válido.')
-      }
-    }
-
     // ── 1. Texto por página ────────────────────────────────────────────────
-    const texts: DocumentText[] = []
-    for (const doc of docs) {
-      const { data: blob, error } = await db.storage.from('contracts').download(doc.storage_path)
-      if (error || !blob) {
-        throw new ProcessingError('download_failed', 'No se pudo leer uno de los archivos subidos.')
-      }
-      const text = await extractDocumentText(new Uint8Array(await blob.arrayBuffer()), doc.file_mime)
-      texts.push(text)
-
-      const metadata = { ...(isObject(doc.metadata) ? doc.metadata : {}), text_method: text.method }
-      await db.from('contract_documents').update({ pages: text.pageCount, metadata }).eq('id', doc.id)
-    }
+    const { docs, texts } = await loadDocumentTexts(db, contractId, userId)
     if (await superseded()) return
     await setStatus('ocr_done')
 
@@ -133,23 +100,10 @@ export async function processContract(contractId: string): Promise<void> {
     await db.from('evidence_snippets').delete().eq('contract_id', contractId)
 
     if (embeddingResult.status === 'fulfilled') {
-      const vectors = embeddingResult.value
-      const rows: TablesInsert<'document_chunks'>[] = chunks.map((c, i) => ({
-        contract_id: contractId,
-        document_id: docs[c.documentIndex].id,
-        user_id: userId,
-        chunk_index: i,
-        content: c.content,
-        page_start: c.pageStart,
-        page_end: c.pageEnd,
-        token_count: Math.ceil(c.content.length / 4),
-        embedding: `[${vectors[i].join(',')}]`,
-      }))
-      for (let i = 0; i < rows.length; i += 100) {
-        const { error } = await db.from('document_chunks').insert(rows.slice(i, i + 100))
-        if (error) throw new Error(`document_chunks insert: ${error.message}`)
-      }
+      await insertChunks(db, { contractId, userId, docIds: docs.map((d) => d.id), chunks, vectors: embeddingResult.value })
     } else {
+      // El contrato queda listo igual (la ficha no depende de esto); el chat
+      // detecta que faltan fragmentos y llama a reindexContract.
       console.error('[processContract] embeddings failed', contractId, embeddingResult.reason)
       await db.from('events').insert({
         user_id: userId,
@@ -210,9 +164,145 @@ export async function processContract(contractId: string): Promise<void> {
   }
 }
 
-// ─── Escritura de la extracción ──────────────────────────────────────────────
+/**
+ * Regenera solo los fragmentos del chat (document_chunks) de un contrato ya
+ * procesado, sin volver a extraer la ficha. Se usa cuando los embeddings
+ * fallaron al procesar (p. ej. límite de Voyage) y el chat quedó sin contexto.
+ * Devuelve la cantidad de fragmentos guardados.
+ */
+export async function reindexContract(contractId: string, requestedBy: string): Promise<number> {
+  const db = createAdminClient()
+  const { data: contract } = await db
+    .from('contracts')
+    .select('id, user_id, status')
+    .eq('id', contractId)
+    .single()
+  // Este cliente ignora RLS: solo el dueño puede pedir la reindexación.
+  // Si se está procesando, esa corrida ya genera los fragmentos.
+  if (!contract || contract.user_id !== requestedBy) return 0
+  if (!['ready', 'needs_review'].includes(contract.status ?? '')) return 0
+
+  // Confirmar con el cliente admin que de verdad faltan fragmentos; ante un
+  // error o un conteo desconocido no se toca nada.
+  const { count: existing, error: countError } = await db
+    .from('document_chunks')
+    .select('id', { count: 'exact', head: true })
+    .eq('contract_id', contractId)
+  if (countError || existing !== 0) return 0
+
+  // Un intento cada 10 minutos por contrato: el chat lo llama en cada mensaje
+  // mientras falten fragmentos. El reclamo es atómico y el usuario no puede
+  // modificarlo (tabla sin acceso desde el cliente).
+  const { data: claimed, error: claimError } = await db.rpc('claim_contract_reindex', {
+    p_contract_id: contractId,
+    p_cooldown: '10 minutes',
+  })
+  if (claimError || !claimed) return 0
+
+  try {
+    const { docs, texts } = await loadDocumentTexts(db, contractId, contract.user_id, { updateMetadata: false })
+    const chunks = texts.flatMap((t, i) => chunkPages(i, t.pages))
+    const vectors = await embedDocuments(chunks.map((c) => c.content))
+
+    await db.from('document_chunks').delete().eq('contract_id', contractId)
+    await insertChunks(db, { contractId, userId: contract.user_id, docIds: docs.map((d) => d.id), chunks, vectors })
+
+    await db.from('events').insert({
+      user_id: contract.user_id,
+      contract_id: contractId,
+      event_type: 'reindex_completed',
+      payload: { chunks: chunks.length },
+    })
+    return chunks.length
+  } catch (err) {
+    console.error('[reindexContract] failed', contractId, err)
+    await db.from('events').insert({
+      user_id: contract.user_id,
+      contract_id: contractId,
+      event_type: 'embedding_failed',
+      payload: { source: 'reindex', error: String(err).slice(0, 500) },
+    })
+    return 0
+  }
+}
+
+// ─── Lectura de documentos y fragmentos ──────────────────────────────────────
 
 type Db = ReturnType<typeof createAdminClient>
+
+async function loadDocumentTexts(
+  db: Db,
+  contractId: string,
+  userId: string,
+  { updateMetadata = true }: { updateMetadata?: boolean } = {},
+) {
+  const { data: docs } = await db
+    .from('contract_documents')
+    .select('id, user_id, storage_path, file_mime, metadata, created_at')
+    .eq('contract_id', contractId)
+    .order('created_at', { ascending: true })
+  if (!docs?.length) {
+    throw new ProcessingError('no_documents', 'El contrato no tiene documentos para procesar.')
+  }
+
+  // Este cliente ignora RLS: no confiar en storage_path. Solo se descargan
+  // archivos dentro de la carpeta del dueño del contrato.
+  const allowedPrefix = `${userId}/${contractId}/`
+  for (const doc of docs) {
+    if (
+      doc.user_id !== userId ||
+      !doc.storage_path.startsWith(allowedPrefix) ||
+      doc.storage_path.includes('..')
+    ) {
+      throw new ProcessingError('invalid_document', 'Uno de los documentos del contrato no es válido.')
+    }
+  }
+
+  const texts: DocumentText[] = []
+  for (const doc of docs) {
+    const { data: blob, error } = await db.storage.from('contracts').download(doc.storage_path)
+    if (error || !blob) {
+      throw new ProcessingError('download_failed', 'No se pudo leer uno de los archivos subidos.')
+    }
+    const text = await extractDocumentText(new Uint8Array(await blob.arrayBuffer()), doc.file_mime)
+    texts.push(text)
+
+    if (updateMetadata) {
+      const metadata = { ...(isObject(doc.metadata) ? doc.metadata : {}), text_method: text.method }
+      await db.from('contract_documents').update({ pages: text.pageCount, metadata }).eq('id', doc.id)
+    }
+  }
+  return { docs, texts }
+}
+
+async function insertChunks(
+  db: Db,
+  { contractId, userId, docIds, chunks, vectors }: {
+    contractId: string
+    userId: string
+    docIds: string[]
+    chunks: Chunk[]
+    vectors: number[][]
+  },
+) {
+  const rows: TablesInsert<'document_chunks'>[] = chunks.map((c, i) => ({
+    contract_id: contractId,
+    document_id: docIds[c.documentIndex],
+    user_id: userId,
+    chunk_index: i,
+    content: c.content,
+    page_start: c.pageStart,
+    page_end: c.pageEnd,
+    token_count: Math.ceil(c.content.length / 4),
+    embedding: `[${vectors[i].join(',')}]`,
+  }))
+  for (let i = 0; i < rows.length; i += 100) {
+    const { error } = await db.from('document_chunks').insert(rows.slice(i, i + 100))
+    if (error) throw new Error(`document_chunks insert: ${error.message}`)
+  }
+}
+
+// ─── Escritura de la extracción ──────────────────────────────────────────────
 type SourceRef = { document: number; page: number | null; quote: string }
 
 async function writeExtraction(
